@@ -23,7 +23,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    int flag, copied = 0, skipped = 0;
+    int flag, copied = 0, skipped = 0, status_cntr = 0;
     char* directory1 = argv[1];
     char* directory2 = argv[2];
     char* filename = argv[3];
@@ -102,7 +102,7 @@ int main(int argc, char *argv[]) {
             skipped++;
         }
         closedir(dir2);
-    } else if(strcmp(operation, "ADD") == 0 || strcmp(operation, "MODIFIED") == 0){
+    } else if(strcmp(operation, "ADD") == 0 || strcmp(operation, "MODIFIED") == 0){ // same actions for both
         // *** Maybe make this into a function cause using it again above
         snprintf(full_dir1, sizeof(full_dir1), "%s/%s", directory1, filename);
         snprintf(full_dir2, sizeof(full_dir2), "%s/%s", directory2, filename);
@@ -116,7 +116,6 @@ int main(int argc, char *argv[]) {
             flag = 1;
         }
         if(!flag){ // if file doesnt exist in source folder doesnt create or check for the file inthe target folder
-            printf("hi\n");
             file2 = open(full_dir2, O_CREAT | O_WRONLY | O_TRUNC, 0644);
             if(file2 == -1){
                 Add_Error(err_buffer, strerror(errno), filename);
@@ -138,13 +137,22 @@ int main(int argc, char *argv[]) {
             copied++;
         }
     }
-    char details_buf[512];
+    
 
-    // EXEC REPORT SECTION *** ADD STATUS
+    // STATUS
+    const char* status;
+    if(skipped > 0 && copied == 0){
+        status = "ERROR";
+    } else if( skipped > 0 && copied > 0){
+        status = "PARTIAL";
+    } else {
+        status = "SUCCESS";
+    }
 
     // Details
     char copiedC[10];
     char skippedC[10];
+    char details_buf[512];
     sprintf(copiedC, "%d", copied);
     sprintf(skippedC, "%d", skipped);
     strncat(details_buf, copiedC, 1);
@@ -152,6 +160,6 @@ int main(int argc, char *argv[]) {
     strncat(details_buf, skippedC, 1);
     strcat(details_buf, " skipped");
 
-    printf("EXEC_REPORT_START\nSTATUS:\nDETAILS: %s\nERRORS:\n%sEXEC_REPORT_END\n",details_buf, err_buffer);
+    printf("EXEC_REPORT_START\nSTATUS: %s\nDETAILS: %s\nERRORS:\n%sEXEC_REPORT_END\n", status,details_buf, err_buffer);
     return 0;
 }
