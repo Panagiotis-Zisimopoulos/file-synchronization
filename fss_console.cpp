@@ -3,6 +3,11 @@
 #include <string.h>
 #include <ctime>
 #include <string>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/types.h>
+#define BUFSIZE 256
 
 int main(int argc, char* argv[]){
     char* console_logfile = NULL;
@@ -11,20 +16,29 @@ int main(int argc, char* argv[]){
             if(strcmp(argv[i], "-l") == 0) console_logfile = argv[++i];
         }
     }
-
+    
     FILE *file = fopen(console_logfile, "a");
     if(file == NULL){
         perror("opening file");
         exit(1);
     }
+    const char* in = "fss_in";
+    const char* out = "fss_out";
+    
+    int in_fd = open("fss_in", O_WRONLY);
+    int out_fd = open("fss_out", O_RDONLY);
+
     char *command_buf = NULL;
     size_t size = 0;
     char *command_args;
-    char command[100], source[100], target[100];
+    char command[BUFSIZE], source[BUFSIZE], target[BUFSIZE];
     int flag = 1;
     while(flag){
         if(getline(&command_buf, &size, stdin) != -1){
             command_buf[strcspn(command_buf, "\n")] = '\0';
+            char command_to_write[BUFSIZE];
+            strcpy(command_to_write, command_buf);
+
             command[0] = source[0] = target[0] = '\0'; //clear previous args
             for(int i = 0; i < 3; i++){
                 if(i == 0){
@@ -58,7 +72,7 @@ int main(int argc, char* argv[]){
             }
             time_t cmd_time;
             time(&cmd_time);
-            char formatted[100];
+            char formatted[BUFSIZE];
             std::tm* timeinfo = std::localtime(&cmd_time);
             std::strftime(formatted, sizeof(formatted), "[%Y-%m-%d %H:%M:%S]", timeinfo);
             
@@ -77,8 +91,27 @@ int main(int argc, char* argv[]){
             strcat(log, "\n");
             fprintf(file, "%s", log);
             fflush(file); //flush buffer with lgo
+
+            if (write(in_fd, command_to_write, strlen(command_to_write)) < 0) {
+                perror("pipe writing"); 
+                exit(2); 
+            }
+        }
+
+        char manager_res[BUFSIZE];
+        ssize_t nbytes = read(out_fd, manager_res, BUFSIZE);
+        if(nbytes < 0) {
+            perror("reading pipe");
+            exit(5);
+        } else {
+            manager_res[nbytes] = '\0';
+            printf("%s", manager_res);
+            fprintf(file, "%s", manager_res);
+            fflush(file);
         }
     }
+    close(in_fd);
+    close(out_fd);
     fclose(file);
     return 0;
 }
