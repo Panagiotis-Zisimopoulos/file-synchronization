@@ -32,8 +32,9 @@ int main(int argc, char* argv[]){
     size_t size = 0;
     char *command_args;
     char command[BUFSIZE], source[BUFSIZE], target[BUFSIZE];
-    int flag = 1;
+    int flag = 1, block = 1;
     while(flag){
+        block = 1;
         if(getline(&command_buf, &size, stdin) != -1){
             command_buf[strcspn(command_buf, "\n")] = '\0';
             char command_to_write[BUFSIZE];
@@ -55,6 +56,7 @@ int main(int argc, char* argv[]){
                     command_args = strtok(NULL, " ");
                     if(command_args == NULL) {
                         printf("Invalid command\n");
+                        block = 0;
                         break;
                     } else strcpy(source, command_args);
                 } else if(i == 2) {
@@ -62,14 +64,17 @@ int main(int argc, char* argv[]){
                         command_args = strtok(NULL, " ");
                         if(command_args == NULL) {
                             printf("Invalid command\n");
+                            block = 0;
                             break;
                         } else strcpy(target, command_args);
                     }
                 } else {
                     printf("Invalid command");
+                    block = 0;
                     break; 
                 }
             }
+            if(!block) continue;
             time_t cmd_time;
             time(&cmd_time);
             char formatted[BUFSIZE];
