@@ -19,7 +19,6 @@ void Add_Error(char* buf, char* error, char* filename){
 
 int main(int argc, char *argv[]) {
     if (argc != 5) {
-        fprintf(stderr, "Usage: %s <source_folder> <target_folder>\n", argv[0]);
         return 1;
     }
 
@@ -33,7 +32,7 @@ int main(int argc, char *argv[]) {
     char full_dir1[1024];
     char full_dir2[1024];
     char err_buffer[BUFFER_SIZE] = "";
-
+    char err_buf_inotify[BUFFER_SIZE] = "";
     DIR *dir1, *dir2;
     struct dirent *entry;
 
@@ -59,7 +58,6 @@ int main(int argc, char *argv[]) {
         while ((entry = readdir(dir1)) != NULL) {
             if (entry->d_type != DT_REG) continue; // check if regular file 
 
-            printf("Name: %s\n", entry->d_name);
             snprintf(full_dir1, sizeof(full_dir1), "%s/%s", directory1, entry->d_name);
             snprintf(full_dir2, sizeof(full_dir2), "%s/%s", directory2, entry->d_name);
             
@@ -99,19 +97,21 @@ int main(int argc, char *argv[]) {
         if (unlink(full_dir2) == -1) { // *** Maybe add open close to file to see if it exists
             Add_Error(err_buffer, strerror(errno), filename);
             printf("Error: %s\n", strerror(errno));
+            snprintf(err_buf_inotify, BUFFER_SIZE, "%s", strerror(errno));
             skipped++;
         }
         closedir(dir2);
-    } else if(strcmp(operation, "ADD") == 0 || strcmp(operation, "MODIFIED") == 0){ // same actions for both
-        // *** Maybe make this into a function cause using it again above
+    } else if(strcmp(operation, "ADDED") == 0 || strcmp(operation, "MODIFIED") == 0){ // same actions for both
         snprintf(full_dir1, sizeof(full_dir1), "%s/%s", directory1, filename);
         snprintf(full_dir2, sizeof(full_dir2), "%s/%s", directory2, filename);
 
         flag = 0;
         file1 = open(full_dir1, O_RDONLY);
+        
         if (file1 == -1) {
             Add_Error(err_buffer, strerror(errno), filename);
             printf("Error: %s\n", strerror(errno));
+            snprintf(err_buf_inotify, BUFFER_SIZE, "%s", strerror(errno));
             skipped++;
             flag = 1;
         }
@@ -120,6 +120,7 @@ int main(int argc, char *argv[]) {
             if(file2 == -1){
                 Add_Error(err_buffer, strerror(errno), filename);
                 printf("Error: %s\n", strerror(errno));
+                snprintf(err_buf_inotify, BUFFER_SIZE, "%s", strerror(errno));
                 skipped++;
                 flag = 1;
             }
@@ -141,7 +142,7 @@ int main(int argc, char *argv[]) {
 
     // STATUS
     const char* status;
-    if(skipped > 0 && copied == 0){
+    if(skipped >= 0 && copied == 0){
         status = "ERROR";
     } else if( skipped > 0 && copied > 0){
         status = "PARTIAL";
@@ -153,12 +154,22 @@ int main(int argc, char *argv[]) {
     char copiedC[10];
     char skippedC[10];
     char details_buf[512];
-    sprintf(copiedC, "%d", copied);
-    sprintf(skippedC, "%d", skipped);
-    strncat(details_buf, copiedC, 1);
-    strcat(details_buf, " files copied, ");
-    strncat(details_buf, skippedC, 1);
-    strcat(details_buf, " skipped");
+    if(strcmp(operation, "FULL") != 0){
+        if(strcmp(err_buf_inotify, "") == 0) snprintf(details_buf, 512, "File: %s", filename); 
+        else {
+            snprintf(details_buf, 512, "File: %s - ", filename);
+            strcat(details_buf, err_buf_inotify);
+        }
+    } else {
+        sprintf(copiedC, "%d", copied);
+        sprintf(skippedC, "%d", skipped);
+        strncat(details_buf, copiedC, 1);
+        strcat(details_buf, " files copied");
+        if(skipped > 0) {
+            strncat(details_buf, skippedC, 1);
+            strcat(details_buf, " , skipped");
+        }
+    }
 
     printf("EXEC_REPORT_START\nSTATUS: %s\nDETAILS: %s\nERRORS:\n%sEXEC_REPORT_END\n", status,details_buf, err_buffer);
     return 0;

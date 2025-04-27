@@ -18,6 +18,7 @@
 #define BUFSIZE 1024
 
 int activeWorkers = 0;
+int test = 0;
 
 struct sync_mem_info {
     std::string source;
@@ -36,15 +37,22 @@ struct sync_mem_info {
     int error_count; //last sync error count 
 };
 
+struct DirPair {
+    std::string pair;
+    std::string command;
+    std::string filename;
+};
+
 // Directory pair data list 
 std::list<sync_mem_info> sync_mem_info_store;
 // Queue for passing directory pairs to workers
-std::queue<std::string> DirPairQueue;
+std::queue<DirPair> DirPairQueue;
 // flag to signal shutdown
-int flag = 1;
+int flag = 1, done = 0;
 // inotify global var
 int inotify_fd;
 int out_fd; // global, used in sigchld
+char *manager_log;
 
 std::string format_time(time_t sync_time) {
     char formatted[100];
@@ -63,8 +71,6 @@ void add_pair_info_to_list(std::string& source, std::string& target){
     sync_mem_info sync_info;
     sync_info.source = source;
     sync_info.target = target;
-    sync_info.inotify_filename = "ALL";
-    sync_info.command = "FULL";
     sync_info.last_sync = 0; // hypothetically 0 init value
     sync_info.last_sync_formatted = "";
     sync_info.active = 0; // init to 0, later changes when a worker is syncing it 
@@ -85,7 +91,6 @@ void sigchld_handler(int signal){
     if(pid > 0){
         if(WIFEXITED(status)) {
             activeWorkers--;
-            printf("Child %d exited. Status: %d\n", pid, WEXITSTATUS(status));
 
             // Updating sync time
             for (auto& sync_info : sync_mem_info_store) {
@@ -93,8 +98,6 @@ void sigchld_handler(int signal){
                     sync_info.active = 0;
                     time(&sync_info.last_sync);
                     sync_info.last_sync_formatted = format_time(sync_info.last_sync); // updated time formatted
-                    sync_info.command = "FULL"; // changing command to default 
-                    sync_info.inotify_filename = "ALL";
                     if(sync_info.sync == 1){
                         time_t cur_time;
                         time(&cur_time);
@@ -104,6 +107,16 @@ void sigchld_handler(int signal){
                             perror("pipe writing"); 
                             exit(2); 
                         }
+
+                        FILE* manager_file = fopen(manager_log, "a");
+                        if (manager_file == NULL) {
+                            perror("Unable to open file");
+                        }
+                        printf("%s", sync_info.syncmsg);
+                        fprintf(manager_file, "%s", sync_info.syncmsg);
+                        fflush(manager_file);
+                        fclose(manager_file);
+
                         free(sync_info.syncmsg);
                         sync_info.syncmsg = NULL;
                         sync_info.sync = 0;
@@ -118,13 +131,22 @@ void sigchld_handler(int signal){
 }
 
 // save data every time we push into queue
-void push_and_save_info(char* dir_pair){
+void push_and_save_info(char* dir_pair, std::string filename, std::string command){
     char source[128], target[128];
     sscanf(dir_pair, "%s %s", source, target);
     std::string source_string(source);
     std::string target_string(target);
     add_pair_info_to_list(source_string, target_string);
-    DirPairQueue.push(std::string(dir_pair));
+    DirPair dp;
+    dp.pair = dir_pair;
+    if(filename.empty() && command.empty()){
+        dp.command = "FULL";
+        dp.filename = "ALL"; 
+    } else {
+        dp.filename = filename;
+        dp.command = command;
+    }
+    DirPairQueue.push(dp);
 }
 
 void read_config_file(char *config){
@@ -133,12 +155,26 @@ void read_config_file(char *config){
         perror("Unable to open file");
         return;
     }
-
+    FILE* manager_file = fopen(manager_log, "a");
+    if (manager_file == NULL) {
+        perror("Unable to open file");
+        return;
+    }
     char dir_pair[1024];
     while (fgets(dir_pair, sizeof(dir_pair), file)) {
         if(dir_pair[strlen(dir_pair) - 1] == '\n') dir_pair[strlen(dir_pair) - 1] = '\0'; //seperating dir pair strings
-        push_and_save_info(dir_pair); 
+        push_and_save_info(dir_pair, "", ""); 
+        time_t cur_time;
+        time(&cur_time);
+        char source[128], target[128];
+        sscanf(dir_pair, "%s %s", source, target);
+        char log[BUFSIZE];
+        snprintf(log, BUFSIZE, "%s Added directory: %s -> %s\n%s Monitoring started for %s\n", format_time(cur_time).c_str(), source, target,format_time(cur_time).c_str(), source);
+        printf("%s",log);
+        fprintf(manager_file, "%s", log);
+        fflush(manager_file);
     }
+    fclose(manager_file);
     fclose(file);
 }
 
@@ -169,26 +205,43 @@ char *manager_command_response(char* buf){
             break;
         }
     }
+    FILE* manager_file = fopen(manager_log, "a");
+    if (manager_file == NULL) {
+        perror("Unable to open file");
+    }
 
     if(strcmp(command, "add") == 0){
         if(found){
             if(pair_info->target == target) {
                 if(pair_info->in_queue == 1 || pair_info->active == 1){
                     snprintf(response, BUFSIZE, "%s Already in queue: %s\n",format_time(cur_time).c_str(), source);
+                    printf("%s", response);
                     return response;
                 }
-            } else return NULL; // no action if source has a different target
+            } else {
+                return NULL; // no action if source has a different target
+            }
         }
         char dir_pair[BUFSIZE];
         snprintf(dir_pair, sizeof(dir_pair), "%s %s", source, target);
-        push_and_save_info(dir_pair);
+        push_and_save_info(dir_pair, "", "");
         std::string source_string(source);
         std::string target_string(target);
         add_pair_info_to_list(source_string, target_string);
         snprintf(response, BUFSIZE, "%s Added directory: %s -> %s\n%s Monitoring started for %s\n", format_time(cur_time).c_str(), source, target,format_time(cur_time).c_str(), source);
+        
+        printf("%s", response);
+        fprintf(manager_file, "%s", response);
+        fflush(manager_file);
     } else if(strcmp(command, "shutdown") == 0){
         flag = 0;
         snprintf(response, BUFSIZE, "%s Shutting down manager...\n%s Waiting for all active workers to finish.\n%s Processing remaining queued tasks.\n",format_time(cur_time).c_str(), format_time(cur_time).c_str(), format_time(cur_time).c_str());
+        printf("%s", response);
+        for (auto& sync_info : sync_mem_info_store) {
+            if (sync_info.wd != -1) {
+                sync_info.wd = -1;
+            }
+        }
     } else if(strcmp(command, "status") == 0) {
         if(found){
             if(pair_info->wd != -1) { // if its being monitored
@@ -200,31 +253,41 @@ char *manager_command_response(char* buf){
         } else {
             snprintf(response, BUFSIZE, "%s Directory not monitored: %s\n", format_time(cur_time).c_str(), source);
         }
+        printf("%s", response);
     } else if(strcmp(command, "cancel") == 0){
-        if(pair_info->wd == -1) snprintf(response, BUFSIZE, "%s Directory not monitored: %s\n", format_time(cur_time).c_str(), source);
+        if(!found || pair_info->wd == -1) snprintf(response, BUFSIZE, "%s Directory not monitored: %s\n", format_time(cur_time).c_str(), source);
         else{
             inotify_rm_watch(inotify_fd, pair_info->wd);
             pair_info->wd = -1;
             snprintf(response, BUFSIZE, "%s Monitoring stopped for %s\n", format_time(cur_time).c_str(), source);
+            fprintf(manager_file, "%s", response);
+            fflush(manager_file);
         }
+        printf("%s", response);
     } else if(strcmp(command, "sync") == 0){
         if(found) {
             pair_info->syncmsg = (char*) malloc(BUFSIZE);
             pair_info->sync = 1;
-            if(pair_info->active == 1) snprintf(pair_info->syncmsg, BUFSIZE, "%s Sync already in progress %s\n", format_time(cur_time).c_str(), source);
-            else snprintf(pair_info->syncmsg, BUFSIZE, "%s Syncing directory: %s -> %s\n", format_time(cur_time).c_str(), source, pair_info->target.c_str());
+            if(pair_info->active == 1) {
+                snprintf(pair_info->syncmsg, BUFSIZE, "%s Sync already in progress %s\n", format_time(cur_time).c_str(), source);
+                printf("%s", response);
+            }else snprintf(pair_info->syncmsg, BUFSIZE, "%s Syncing directory: %s -> %s\n", format_time(cur_time).c_str(), source, pair_info->target.c_str());
             std::string pair_str = pair_info->source + " " + pair_info->target;
-            push_and_save_info((char*)pair_str.c_str());
+            push_and_save_info((char*)pair_str.c_str(), "", "");
             snprintf(response, BUFSIZE, "x"); // returning "x" to stop the writing in pipe later
-        } else snprintf(response, BUFSIZE, "%s Directory: %s does not exist in sync_info_mem_store\n", format_time(cur_time).c_str(), source);
+        } else {
+            snprintf(response, BUFSIZE, "%s Directory: %s does not exist in sync_info_mem_store\n", format_time(cur_time).c_str(), source);
+            printf("%s", response);  
+        } 
     }
+    fclose(manager_file);
     return response;
 }
 
 
 int main(int argc, char *argv[]) {
     // args handler
-    char *manager_log = NULL;
+    manager_log = NULL;
     char *config_file = NULL;
     int worker_limit = 5; 
 
@@ -273,7 +336,7 @@ int main(int argc, char *argv[]) {
     char source[128], target[128];
     char *res = NULL;
     ssize_t nbytes;
-    while (flag) {
+    while (!done) {
         char pipebuf[BUFSIZE] = {0};
         nbytes = read(in_fd, pipebuf, BUFSIZE);
         if (nbytes < 0) {
@@ -284,47 +347,43 @@ int main(int argc, char *argv[]) {
             res = manager_command_response(pipebuf);
             pipebuf[nbytes] = '\0'; 
             if(flag){ // if shutdown, response is sent later so that all workers complete
-                if(strcmp(res, "x") != 0){
-                    if (res != NULL) {
+                if(res != NULL && strcmp(res, "x") != 0){
                         nbytes = write(out_fd, res, strlen(res)); // response to fss_console
-                    } else { //case of trying to assign a new target to a source
+                        if (nbytes < 0) {
+                            perror("writing pipe");
+                        }
+                } else if(res == NULL) { //case of trying to assign a new target to a source
                         nbytes = write(out_fd, "Invalid\n", strlen("Invalid\n"));
-                    }
-                    if (nbytes < 0) {
-                        perror("writing pipe");
-                    }
+                        if (nbytes < 0) {
+                            perror("writing pipe");
+                        }
                 }
                 free(res);
             }
         }
-
-
-        if(activeWorkers <= worker_limit && !DirPairQueue.empty()) {
+        if(!flag && DirPairQueue.empty() && activeWorkers == 0){
+            done = 1; // shutdown is requested and queue is empty
+        }
+        if(activeWorkers < worker_limit && !DirPairQueue.empty()) {
             // pop pair
-            sscanf(DirPairQueue.front().c_str(), "%s %s", source, target);
-            printf("Source: %s, Target: %s\n", source, target);
+            std::string pair = DirPairQueue.front().pair;
+            std::string filename = DirPairQueue.front().filename;
+            std::string command = DirPairQueue.front().command;
             DirPairQueue.pop();
+            sscanf(pair.c_str(), "%s %s", source, target);
+
             std::string source_string(source);
             std::string target_string(target);
             sync_mem_info* pair_info = nullptr;
 
-            int wd = inotify_add_watch(inotify_fd, source, IN_MODIFY | IN_CREATE | IN_DELETE); //if watch has been set before returns same watch descriptor
-            if (wd < 0) {
-                perror("inotify watch");
-                exit(1);
-            }
-            printf("Hi\n");
             for (auto& sync_info : sync_mem_info_store) { //searching in list
                 if (sync_info.source == source_string && sync_info.target == target_string) {
                     pair_info = &sync_info;
                     break;
                 }
             }
-            printf("Hi\n");
-            pair_info->in_queue = 0;
-            pair_info->wd = wd; // storing wd to later find which source dir has changes
-            printf("WD: %d\n", wd);
 
+            pair_info->in_queue = 0;
 
             char exec_report_buf[1024];
             int p[2];
@@ -332,13 +391,10 @@ int main(int argc, char *argv[]) {
             pid_t pid = fork();
 
             if(pid == 0){
-
-                // ***ADD MUTEX FOR NON COLLISION OF ACTIVE WORKERS 
-                activeWorkers++;
                 close(p[READ]); // closing read
                 dup2(p[WRITE], 1); // redirect stdout to pipe
                 close(p[WRITE]);
-                const char *args[] = {"worker", source, target, pair_info->inotify_filename.c_str(), pair_info->command.c_str(), NULL};
+                const char *args[] = {"worker", source, target, filename.c_str(), command.c_str(), NULL};
                 execvp("./worker", (char* const*)args);
                 perror("execvp failed");
                 exit(1);
@@ -353,7 +409,25 @@ int main(int argc, char *argv[]) {
                     exec_report_buf[n] = '\0';
                 }
                 close(p[READ]);
-                printf("EXEC REPORT THROUGH PIPE:\n%s", exec_report_buf);
+
+                char* start;
+                char* end;
+                ssize_t length;
+                //extracting status
+                start = strstr(exec_report_buf, "STATUS: ") + strlen("STATUS: ");
+                end = strchr(start, '\n');
+                length = end - start;
+                char status[64];
+                strncpy(status, start, length);
+                status[length] = '\0'; 
+                //details
+                start = strstr(exec_report_buf, "DETAILS: ") + strlen("DETAILS: ");
+                end = strchr(start, '\n');
+                length = end - start;
+                char details[64];
+                strncpy(details, start, length);
+                details[length] = '\0'; 
+                //Error counting
                 int error_count = 0;
                 char* errors_start = strstr(exec_report_buf, "ERRORS:\n");
                 char* report_end = strstr(exec_report_buf, "EXEC_REPORT_END\n");
@@ -365,6 +439,25 @@ int main(int argc, char *argv[]) {
                     }
                 }
                 pair_info->error_count = error_count;
+                if (flag && pair_info->wd == -1) { // only if NOT watched
+                    int wd = inotify_add_watch(inotify_fd, source, IN_MODIFY | IN_CREATE | IN_DELETE);//if watch has been set before returns same watch descriptor
+                    if (wd < 0) {
+                        perror("inotify watch");
+                        exit(1);
+                    }
+                    pair_info->wd = wd; // storing wd to later find which source dir has changes
+                }
+                char log[BUFSIZE];
+                time_t cur_time;
+                time(&cur_time);
+                snprintf(log, BUFSIZE, "%s [%s] [%s] [%d] [%s] [%s] [%s]\n", format_time(cur_time).c_str(), source, target, pid, command.c_str(), status, details);
+                FILE* manager_file = fopen(manager_log, "a");
+                if (manager_file == NULL) {
+                    perror("Unable to open file");
+                }
+                fprintf(manager_file, "%s", log);
+                fflush(manager_file);
+                fclose(manager_file);
             }
 
         }
@@ -380,12 +473,13 @@ int main(int argc, char *argv[]) {
             struct inotify_event* event = (struct inotify_event*) &event_buffer[i];
             for (auto& sync_info : sync_mem_info_store) { 
                 if (sync_info.wd == event->wd) {
+                    std::string filename, command;
                     std::string pair_str = sync_info.source + " " + sync_info.target;
-                    if(event->mask & IN_MODIFY) sync_info.command = "MODIFIED";
-                    else if(event->mask & IN_CREATE) sync_info.command = "ADD";
-                    else if(event->mask & IN_DELETE) sync_info.command = "DELETED";
-                    sync_info.inotify_filename = std::string(event->name);
-                    if(sync_info.in_queue == 0) push_and_save_info((char*)pair_str.c_str()); // if its not in queue add it
+                    if(event->mask & IN_MODIFY) command = "MODIFIED";
+                    else if(event->mask & IN_CREATE) command = "ADDED";
+                    else if(event->mask & IN_DELETE) command = "DELETED";
+                    filename = std::string(event->name);
+                    push_and_save_info((char*)pair_str.c_str(), filename, command);
                 }
             }
             // increment by the length of the file + the size of the struct

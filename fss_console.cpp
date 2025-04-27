@@ -110,9 +110,11 @@ int main(int argc, char* argv[]){
             exit(5);
         } else {
             manager_res[nbytes] = '\0';
-            printf("%s", manager_res);
-            fprintf(file, "%s", manager_res);
-            fflush(file);
+            if(strcmp(manager_res, "Invalid\n") != 0){
+                printf("%s", manager_res);
+                fprintf(file, "%s", manager_res);
+                fflush(file);
+            }
         }
     }
     close(in_fd);
