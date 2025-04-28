@@ -239,6 +239,7 @@ char *manager_command_response(char* buf){
         printf("%s", response);
         for (auto& sync_info : sync_mem_info_store) {
             if (sync_info.wd != -1) {
+                inotify_rm_watch(inotify_fd, sync_info.wd);
                 sync_info.wd = -1;
             }
         }
@@ -290,7 +291,7 @@ int main(int argc, char *argv[]) {
     manager_log = NULL;
     char *config_file = NULL;
     int worker_limit = 5; 
-
+    
     for(int i = 1; i < argc; i++){
         if(i + 1 < argc){
             if(strcmp(argv[i], "-l") == 0) manager_log = argv[++i];
