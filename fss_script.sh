@@ -26,16 +26,16 @@ if [ "$cmd" = "purge" ]; then
 fi
 
 lines=()
-sources=() # saving already found sources 
-while read -r line; do # -r to ignore \n
+sources=() # αποθήκευση sources που έχουν βρεθεί ήδη
+while read -r line; do # -r αγνοεί το \n
     lines+=("$line")
-done < "$path" # passing the path as input
+done < "$path" # περναει το path σαν input
 
 if [ "$cmd" = "listAll" ]; then
-    for ((i=${#lines[@]}-1; i>=0; i--)); do # Going through the lines from the end to the start so that we get the last syncs first
-        if [[ "${lines[$i]}" == *"]" ]]; then # check if line ends in "]"
+    for ((i=${#lines[@]}-1; i>=0; i--)); do # Παει από το τέλος μέχρι την αρχή των γραμμών ώστε να συναντά πρώτα τους τελευταίους συγχρονισμούς
+        if [[ "${lines[$i]}" == *"]" ]]; then # ελεγχος αν η γραμμή τελειώνει σε ]
             
-            # using awk to break each line with custom seperator (when we spot [ or ])
+            # σπασιμο γραμμής ανα ] ή [
             source=$(echo "${lines[$i]}" | awk -F'[][]' '{print $4}')
             target=$(echo "${lines[$i]}" | awk -F'[][]' '{print $6}')
             last_sync=$(echo "${lines[$i]}" | awk -F'[][]' '{print $2}')
@@ -59,10 +59,10 @@ if [ "$cmd" = "listMonitored" ]; then
     for ((i=${#lines[@]}-1; i>=0; i--)); do
         if $found; then
             found=false
-            #breaking [timestamp] Added directory: (source -> target)
+            #σπασιμο γραμμής [timestamp] Added directory: (source -> target)
             last_monitor=$(echo "${lines[$i]}" | awk -F'Added directory:' '{print $1}')
             pair=$(echo "${lines[$i]}" | awk -F' Added directory: ' '{print $2}')
-            source=$(echo "$pair" | awk -F' -> ' '{print $1}') # breaking (source -> target)
+            source=$(echo "$pair" | awk -F' -> ' '{print $1}') # σπασιμο του (source -> target)
             found2=false
             for source_dir in "${sources[@]}"; do 
                 if [[ "$source_dir" == "$source" ]]; then

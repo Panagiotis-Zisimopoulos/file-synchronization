@@ -44,7 +44,7 @@ int main(int argc, char *argv[]) {
 
     dir2 = opendir(directory2);
     if (dir2 == NULL) {
-        // Create dir if doesnt exist
+        // Δημιουργει target αν δεν υπάρχει
         if (mkdir(directory2, 0755) == 0) {
             printf("Directory '%s' created successfully.\n", directory2);
         } else {
@@ -56,7 +56,7 @@ int main(int argc, char *argv[]) {
     ssize_t bRead, bWritten;
     if(strcmp(filename, "ALL") == 0 && strcmp(operation,"FULL") == 0){
         while ((entry = readdir(dir1)) != NULL) {
-            if (entry->d_type != DT_REG) continue; // check if regular file 
+            if (entry->d_type != DT_REG) continue; // ελε΄γχει αν είναι κανονικό αρχείο 
 
             snprintf(full_dir1, sizeof(full_dir1), "%s/%s", directory1, entry->d_name);
             snprintf(full_dir2, sizeof(full_dir2), "%s/%s", directory2, entry->d_name);
@@ -94,14 +94,14 @@ int main(int argc, char *argv[]) {
         closedir(dir2);
     } else if(strcmp(operation, "DELETED") == 0){
         snprintf(full_dir2, sizeof(full_dir2), "%s/%s", directory2, filename);
-        if (unlink(full_dir2) == -1) { // *** Maybe add open close to file to see if it exists
+        if (unlink(full_dir2) == -1) {
             Add_Error(err_buffer, strerror(errno), filename);
             printf("Error: %s\n", strerror(errno));
             snprintf(err_buf_inotify, BUFFER_SIZE, "%s", strerror(errno));
             skipped++;
         }
         closedir(dir2);
-    } else if(strcmp(operation, "ADDED") == 0 || strcmp(operation, "MODIFIED") == 0){ // same actions for both
+    } else if(strcmp(operation, "ADDED") == 0 || strcmp(operation, "MODIFIED") == 0){ // ίδιες διαδικασίες και για τις δύο
         snprintf(full_dir1, sizeof(full_dir1), "%s/%s", directory1, filename);
         snprintf(full_dir2, sizeof(full_dir2), "%s/%s", directory2, filename);
 
@@ -115,7 +115,7 @@ int main(int argc, char *argv[]) {
             skipped++;
             flag = 1;
         }
-        if(!flag){ // if file doesnt exist in source folder doesnt create or check for the file inthe target folder
+        if(!flag){ // αν δεν υπάρχει το αρχείο δεν συνεχίζει
             file2 = open(full_dir2, O_CREAT | O_WRONLY | O_TRUNC, 0644);
             if(file2 == -1){
                 Add_Error(err_buffer, strerror(errno), filename);
@@ -125,7 +125,7 @@ int main(int argc, char *argv[]) {
                 flag = 1;
             }
         }
-        if(!flag){ // file not written if error in open
+        if(!flag){ 
             while ((bRead = read(file1, buffer, BUFFER_SIZE)) > 0) {
                 bWritten = write(file2, buffer, bRead);
                 if (bWritten != bRead) {

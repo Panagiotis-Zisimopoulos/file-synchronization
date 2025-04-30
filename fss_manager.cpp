@@ -23,18 +23,15 @@ int test = 0;
 struct sync_mem_info {
     std::string source;
     std::string target;
-    std::string command; // for inotify (add/del/mod/full)
-    std::string inotify_filename; // file that was updated and detected by inotify
-    time_t last_sync; // saved for easier formatting and comparison for later
+    time_t last_sync; // Χρονος τελευταίου συγχρονισμού (μορφη από time())
     std::string last_sync_formatted;
-    int active; // getting handled by worker
+    int active; // 1/0 αν ειναι σε worker
     int in_queue;
-    int sync; // flag for sync command
+    int sync; // Αν έχει δθεί η εντολή sync
     char* syncmsg;   
-    int cancel; // flag that prevents the pair from getting handled by a worker if its in the queue
-    pid_t pid; // pid for finding pair that uses the worker in sigchld handler
-    int wd; // watch descriptor for inotify
-    int error_count; //last sync error count 
+    pid_t pid; // pid του worker για να χρησιμοποιηθεί στο SIGCHLD
+    int wd; // watch descriptor για το inotify
+    int error_count; // err count για τον τελευταιο συγχρονισμό  
 };
 
 struct DirPair {
@@ -43,15 +40,15 @@ struct DirPair {
     std::string filename;
 };
 
-// Directory pair data list 
+// Λίστα για τα ζεύγη source-target
 std::list<sync_mem_info> sync_mem_info_store;
-// Queue for passing directory pairs to workers
+// Ουρά για τα ζεύγη
 std::queue<DirPair> DirPairQueue;
-// flag to signal shutdown
+// flag για το shutdown
 int flag = 1, done = 0;
-// inotify global var
+// inotify global μεταβλητη γιατι χρησιμοποιείται σε συναρτήσεις
 int inotify_fd;
-int out_fd; // global, used in sigchld
+int out_fd; // χρησιμοποιείται και στην SIGCHLD
 char *manager_log;
 
 std::string format_time(time_t sync_time) {
@@ -63,7 +60,7 @@ std::string format_time(time_t sync_time) {
 
 
 void add_pair_info_to_list(std::string& source, std::string& target){
-    for (auto& sync_info : sync_mem_info_store) { // prevent source getting attached to mroe targets
+    for (auto& sync_info : sync_mem_info_store) { // Δεν επιτρέπει το source να εχει πανω από ένα target
         if (sync_info.source == source) {
             return;
         }
@@ -71,14 +68,13 @@ void add_pair_info_to_list(std::string& source, std::string& target){
     sync_mem_info sync_info;
     sync_info.source = source;
     sync_info.target = target;
-    sync_info.last_sync = 0; // hypothetically 0 init value
+    sync_info.last_sync = 0; 
     sync_info.last_sync_formatted = "";
-    sync_info.active = 0; // init to 0, later changes when a worker is syncing it 
-    sync_info.in_queue = 1; // when adding a new pair to list it is getting pushed in the queue too
-    sync_info.pid = -1; // directory inst being synced by a worker yet
-    sync_info.cancel = 0;
+    sync_info.active = 0;
+    sync_info.in_queue = 1; // όταν προστίθεται στη λιστα ένας νεός source μπαίνει και στην ουρά
+    sync_info.pid = -1; // Αν δεν γινεται συγχρονισμός από worker δινεται η τιμή -1
     sync_info.sync = 0;
-    sync_info.wd = -1; // watch descriptor -1 declared as not watched
+    sync_info.wd = -1; // δεν παρακολουθείται απο Inotfiy
     sync_info.error_count = 0;
     sync_mem_info_store.push_back(sync_info);
 }
@@ -86,19 +82,18 @@ void add_pair_info_to_list(std::string& source, std::string& target){
 void sigchld_handler(int signal){
     pid_t pid;
     int status;
-    pid = waitpid(-1, &status, 0); // WNOHANG for non blocking
+    pid = waitpid(-1, &status, 0); // WNOHANG για non blocking
 
     if(pid > 0){
         if(WIFEXITED(status)) {
             activeWorkers--;
 
-            // Updating sync time
             for (auto& sync_info : sync_mem_info_store) {
                 if (sync_info.pid == pid) {
                     sync_info.active = 0;
                     time(&sync_info.last_sync);
-                    sync_info.last_sync_formatted = format_time(sync_info.last_sync); // updated time formatted
-                    if(sync_info.sync == 1){
+                    sync_info.last_sync_formatted = format_time(sync_info.last_sync);
+                    if(sync_info.sync == 1){ // τυπ΄ώνεται εδώ το μήνυμα της sync και γράφεται στο pipe
                         time_t cur_time;
                         time(&cur_time);
                         snprintf(sync_info.syncmsg + strlen(sync_info.syncmsg), BUFSIZE - strlen(sync_info.syncmsg), "%s Sync completed %s -> %s\n", format_time(cur_time).c_str(), sync_info.source.c_str(), sync_info.target.c_str());
@@ -130,7 +125,7 @@ void sigchld_handler(int signal){
     }
 }
 
-// save data every time we push into queue
+// προσθήκη στην ουρά και στη λίστα
 void push_and_save_info(char* dir_pair, std::string filename, std::string command){
     char source[128], target[128];
     sscanf(dir_pair, "%s %s", source, target);
@@ -139,7 +134,7 @@ void push_and_save_info(char* dir_pair, std::string filename, std::string comman
     add_pair_info_to_list(source_string, target_string);
     DirPair dp;
     dp.pair = dir_pair;
-    if(filename.empty() && command.empty()){
+    if(filename.empty() && command.empty()){ //αν δεν έχουν δωθεί από το Inotify θα ειναι empty
         dp.command = "FULL";
         dp.filename = "ALL"; 
     } else {
@@ -162,7 +157,7 @@ void read_config_file(char *config){
     }
     char dir_pair[1024];
     while (fgets(dir_pair, sizeof(dir_pair), file)) {
-        if(dir_pair[strlen(dir_pair) - 1] == '\n') dir_pair[strlen(dir_pair) - 1] = '\0'; //seperating dir pair strings
+        if(dir_pair[strlen(dir_pair) - 1] == '\n') dir_pair[strlen(dir_pair) - 1] = '\0'; //διαχωρισμός των ζευγαρίών
         push_and_save_info(dir_pair, "", ""); 
         time_t cur_time;
         time(&cur_time);
@@ -172,7 +167,7 @@ void read_config_file(char *config){
         snprintf(log, BUFSIZE, "%s Added directory: %s -> %s\n%s Monitoring started for %s\n", format_time(cur_time).c_str(), source, target,format_time(cur_time).c_str(), source);
         printf("%s",log);
         fprintf(manager_file, "%s", log);
-        fflush(manager_file);
+        fflush(manager_file); // fflush για να εκτυπώνεται στο αρχείο το κάθε μήνυμα και να μην περιμένει μεχρι το τέλος του προγράμματος
     }
     fclose(manager_file);
     fclose(file);
@@ -186,7 +181,6 @@ char *manager_command_response(char* buf){
     char* buf_args = strtok(buf, " ");
     if (buf_args) strcpy(command, buf_args);
 
-    //if they exist they get a non null diretory value
     buf_args = strtok(NULL, " ");
     if (buf_args) strcpy(source, buf_args);
 
@@ -219,7 +213,7 @@ char *manager_command_response(char* buf){
                     return response;
                 }
             } else {
-                return NULL; // no action if source has a different target
+                return NULL; // NULL αν ο source έχει άλλο target
             }
         }
         char dir_pair[BUFSIZE];
@@ -238,15 +232,15 @@ char *manager_command_response(char* buf){
         snprintf(response, BUFSIZE, "%s Shutting down manager...\n%s Waiting for all active workers to finish.\n%s Processing remaining queued tasks.\n",format_time(cur_time).c_str(), format_time(cur_time).c_str(), format_time(cur_time).c_str());
         printf("%s", response);
         for (auto& sync_info : sync_mem_info_store) {
-            if (sync_info.wd != -1) {
+            if (sync_info.wd != -1) { // αν παρακολουθείται
                 inotify_rm_watch(inotify_fd, sync_info.wd);
                 sync_info.wd = -1;
             }
         }
     } else if(strcmp(command, "status") == 0) {
         if(found){
-            if(pair_info->wd != -1) { // if its being monitored
-                std::string time_trimmed = pair_info->last_sync_formatted.substr(1, pair_info->last_sync_formatted.length() - 2);
+            if(pair_info->wd != -1) {
+                std::string time_trimmed = pair_info->last_sync_formatted.substr(1, pair_info->last_sync_formatted.length() - 2); // αφαιρούνται τα [] από τον χρ΄ονο
                 snprintf(response, BUFSIZE, "%s Status requested for %s\nDirectory: %s\nTarget: %s\nLast Sync: %s\nErrors: %d\nStatus: Active\n", format_time(cur_time).c_str(), source, source, pair_info->target.c_str(), time_trimmed.c_str(), pair_info->error_count);
             } else{
                 snprintf(response, BUFSIZE, "%s Directory not monitored: %s\n", format_time(cur_time).c_str(), source);
@@ -275,7 +269,7 @@ char *manager_command_response(char* buf){
             }else snprintf(pair_info->syncmsg, BUFSIZE, "%s Syncing directory: %s -> %s\n", format_time(cur_time).c_str(), source, pair_info->target.c_str());
             std::string pair_str = pair_info->source + " " + pair_info->target;
             push_and_save_info((char*)pair_str.c_str(), "", "");
-            snprintf(response, BUFSIZE, "x"); // returning "x" to stop the writing in pipe later
+            snprintf(response, BUFSIZE, "x"); // επιστρέφει "x" για να μήν γραφτεί τίποτα μέσα στο pipe στην main και να τυπωθεί αφού ολοκληρωθεί ο συγχρνισμός στην SIGCHLD 
         } else {
             snprintf(response, BUFSIZE, "%s Directory: %s does not exist in sync_info_mem_store\n", format_time(cur_time).c_str(), source);
             printf("%s", response);  
@@ -299,7 +293,7 @@ int main(int argc, char *argv[]) {
             else if(strcmp(argv[i], "-n") == 0) worker_limit = atoi(argv[++i]);
         }
     }
-    // inotify init
+    // αρχικοποίηση inotify
     inotify_fd = inotify_init1(IN_NONBLOCK);
     if(inotify_fd < 0){
         perror("inotify");
@@ -324,9 +318,8 @@ int main(int argc, char *argv[]) {
     int in_fd = open("fss_in", O_RDONLY);   // Blocking mode
     out_fd = open("fss_out", O_WRONLY); // Blocking mode
 
-    fcntl(in_fd, F_SETFL, O_NONBLOCK);
+    fcntl(in_fd, F_SETFL, O_NONBLOCK); // μετατροπή του in σε non blocking ότα ο fss_console ξεκινήσει το αντίστοιχο Pipe
 
-    // transfer directories from config to queue
     read_config_file(config_file);
 
     static struct sigaction act;
@@ -347,13 +340,13 @@ int main(int argc, char *argv[]) {
         } else if(nbytes > 0){
             res = manager_command_response(pipebuf);
             pipebuf[nbytes] = '\0'; 
-            if(flag){ // if shutdown, response is sent later so that all workers complete
-                if(res != NULL && strcmp(res, "x") != 0){
-                        nbytes = write(out_fd, res, strlen(res)); // response to fss_console
+            if(flag){ // αν shutdown, η απαντηση στελνεται αργοτερα για να έχουν τελειώσει όλοι οι workers
+                if(res != NULL && strcmp(res, "x") != 0){ //ελεγχος του "x" λογω sync
+                        nbytes = write(out_fd, res, strlen(res)); // απαντηση στο fss_console
                         if (nbytes < 0) {
                             perror("writing pipe");
                         }
-                } else if(res == NULL) { //case of trying to assign a new target to a source
+                } else if(res == NULL) { // περίπτωση προσπάθειας ανάθεσης νέου target σε source
                         nbytes = write(out_fd, "Invalid\n", strlen("Invalid\n"));
                         if (nbytes < 0) {
                             perror("writing pipe");
@@ -363,10 +356,10 @@ int main(int argc, char *argv[]) {
             }
         }
         if(!flag && DirPairQueue.empty() && activeWorkers == 0){
-            done = 1; // shutdown is requested and queue is empty
+            done = 1; // αν εκτελείται shutdown και είναι κενή η ουρά με 0 workers
         }
         if(activeWorkers < worker_limit && !DirPairQueue.empty()) {
-            // pop pair
+            // pop ζευγους από την ουρά
             std::string pair = DirPairQueue.front().pair;
             std::string filename = DirPairQueue.front().filename;
             std::string command = DirPairQueue.front().command;
@@ -377,14 +370,14 @@ int main(int argc, char *argv[]) {
             std::string target_string(target);
             sync_mem_info* pair_info = nullptr;
 
-            for (auto& sync_info : sync_mem_info_store) { //searching in list
+            for (auto& sync_info : sync_mem_info_store) {
                 if (sync_info.source == source_string && sync_info.target == target_string) {
                     pair_info = &sync_info;
                     break;
                 }
             }
 
-            pair_info->in_queue = 0;
+            pair_info->in_queue = 0; // δεν ειναι πλέον στην ουρα
 
             char exec_report_buf[1024];
             int p[2];
@@ -392,8 +385,8 @@ int main(int argc, char *argv[]) {
             pid_t pid = fork();
 
             if(pid == 0){
-                close(p[READ]); // closing read
-                dup2(p[WRITE], 1); // redirect stdout to pipe
+                close(p[READ]); // κλείσιμο του read
+                dup2(p[WRITE], 1); // ανακατεύθυνση του stout στο pipe
                 close(p[WRITE]);
                 const char *args[] = {"worker", source, target, filename.c_str(), command.c_str(), NULL};
                 execvp("./worker", (char* const*)args);
@@ -401,8 +394,7 @@ int main(int argc, char *argv[]) {
                 exit(1);
             } else{
                 activeWorkers++;
-                //saving child's pid to update later in sigchld handler the sync time + active 1
-                pair_info->pid = pid;
+                pair_info->pid = pid; // χρησιμοποιείται αργότερα για να ενημερωθεί sync_time
                 pair_info->active = 1;
                 close(p[WRITE]);
                 ssize_t n;
@@ -414,7 +406,7 @@ int main(int argc, char *argv[]) {
                 char* start;
                 char* end;
                 ssize_t length;
-                //extracting status
+                // status μηνύματος
                 start = strstr(exec_report_buf, "STATUS: ") + strlen("STATUS: ");
                 end = strchr(start, '\n');
                 length = end - start;
@@ -428,7 +420,7 @@ int main(int argc, char *argv[]) {
                 char details[64];
                 strncpy(details, start, length);
                 details[length] = '\0'; 
-                //Error counting
+                // μετρηση errors
                 int error_count = 0;
                 char* errors_start = strstr(exec_report_buf, "ERRORS:\n");
                 char* report_end = strstr(exec_report_buf, "EXEC_REPORT_END\n");
@@ -440,13 +432,13 @@ int main(int argc, char *argv[]) {
                     }
                 }
                 pair_info->error_count = error_count;
-                if (flag && pair_info->wd == -1) { // only if NOT watched
-                    int wd = inotify_add_watch(inotify_fd, source, IN_MODIFY | IN_CREATE | IN_DELETE);//if watch has been set before returns same watch descriptor
+                if (flag && pair_info->wd == -1) {
+                    int wd = inotify_add_watch(inotify_fd, source, IN_MODIFY | IN_CREATE | IN_DELETE);
                     if (wd < 0) {
                         perror("inotify watch");
                         exit(1);
                     }
-                    pair_info->wd = wd; // storing wd to later find which source dir has changes
+                    pair_info->wd = wd; // αποθηκευτεται ώστε αργότερα να ξέρουμε ποια sources αρακολουθούνται
                 }
                 char log[BUFSIZE];
                 time_t cur_time;
@@ -462,7 +454,7 @@ int main(int argc, char *argv[]) {
             }
 
         }
-        // Detecting changes in directories
+        // Αναγνώριση αλλαγών στα sources
         char event_buffer[BUFSIZE];
         nbytes = read(inotify_fd, event_buffer, BUFSIZE);
         if (nbytes < 0) {
@@ -483,11 +475,11 @@ int main(int argc, char *argv[]) {
                     push_and_save_info((char*)pair_str.c_str(), filename, command);
                 }
             }
-            // increment by the length of the file + the size of the struct
+            // αυξηση ανα το μέγεθος του αρχείου + το μέγεθος του struct
             i += event->len + sizeof(struct inotify_event);
         }
     }
-    if(!flag){ //complete shutdown response to fss_console
+    if(!flag){ // Ολοκλήρωση του μηνύματος του για shutdown
         time_t cur_time;
         time(&cur_time);
         strcat(res, format_time(cur_time).c_str());

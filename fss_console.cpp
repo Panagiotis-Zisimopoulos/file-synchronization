@@ -38,7 +38,7 @@ int main(int argc, char* argv[]){
             char command_to_write[BUFSIZE];
             strcpy(command_to_write, command_buf);
 
-            command[0] = source[0] = target[0] = '\0'; //clear previous args
+            command[0] = source[0] = target[0] = '\0';
             for(int i = 0; i < 3; i++){
                 if(i == 0){
                     command_args = strtok(command_buf, " ");
@@ -93,7 +93,7 @@ int main(int argc, char* argv[]){
             }
             strcat(log, "\n");
             fprintf(file, "%s", log);
-            fflush(file); //flush buffer with lgo
+            fflush(file); //flush το buffer με το log 
 
             if (write(in_fd, command_to_write, strlen(command_to_write)) < 0) {
                 perror("pipe writing"); 
