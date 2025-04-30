@@ -22,8 +22,6 @@ int main(int argc, char* argv[]){
         perror("opening file");
         exit(1);
     }
-    const char* in = "fss_in";
-    const char* out = "fss_out";
     
     int in_fd = open("fss_in", O_WRONLY);
     int out_fd = open("fss_out", O_RDONLY);
