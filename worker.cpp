@@ -142,7 +142,7 @@ int main(int argc, char *argv[]) {
 
     // STATUS
     const char* status;
-    if(skipped >= 0 && copied == 0){
+    if(skipped > 0 && copied == 0){
         status = "ERROR";
     } else if( skipped > 0 && copied > 0){
         status = "PARTIAL";
