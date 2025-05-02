@@ -62,11 +62,11 @@ std::string format_time(time_t sync_time) {
 }
 
 void add_pair_info_to_list(std::string& source, std::string& target){
-    flag = 0;
+    int flagcheck = 0;
     sync_mem_info sync_info;
     for (auto& sync_info : sync_mem_info_store) { // Δεν επιτρέπει το source να εχει πανω από ένα target
         if (sync_info.source == source) {
-            flag = 1;
+            flagcheck = 1;
             int wd = inotify_add_watch(inotify_fd, source.c_str(), IN_MODIFY | IN_CREATE | IN_DELETE);
             if (wd < 0) {
                 perror("inotify watch");
@@ -75,7 +75,7 @@ void add_pair_info_to_list(std::string& source, std::string& target){
             sync_info.wd = wd;
         }
     }
-    if(flag) return;
+    if(flagcheck) return;
     sync_info.source = source;
     sync_info.target = target;
     sync_info.last_sync = 0; 
@@ -533,8 +533,6 @@ int main(int argc, char *argv[]) {
         char shutdown_msg_manager[BUFSIZE];
         time_t cur_time;
         time(&cur_time);
-        strcat(res, format_time(cur_time).c_str());
-        strcat(res, " Manager shutdown complete.\n");
         snprintf(shutdown_msg_manager, BUFSIZE, "%s Manager shutdown complete.\n", format_time(cur_time).c_str());
         printf("%s", shutdown_msg_manager);
         char* shutdown_msg = (char*)malloc(BUFSIZE);
