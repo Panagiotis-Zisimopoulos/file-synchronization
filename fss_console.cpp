@@ -10,6 +10,7 @@
 #define BUFSIZE 256
 
 int main(int argc, char* argv[]){
+
     char* console_logfile = NULL;
     for(int i = 1; i < argc; i++){
         if(i + 1 < argc){
@@ -22,9 +23,16 @@ int main(int argc, char* argv[]){
         perror("opening file");
         exit(1);
     }
-    
-    int in_fd = open("fss_in", O_WRONLY);
-    int out_fd = open("fss_out", O_RDONLY);
+    int in_fd = open("fss_in", O_RDWR);
+    if (in_fd == -1) {
+        perror("Opening fss_in");
+        exit(1);
+    }
+    int out_fd = open("fss_out", O_RDWR);
+    if (out_fd == -1) {
+        perror("Opening fss_out");
+        exit(1);
+    }
 
     char *command_buf = NULL;
     size_t size = 0;
@@ -32,6 +40,7 @@ int main(int argc, char* argv[]){
     char command[BUFSIZE], source[BUFSIZE], target[BUFSIZE];
     int flag = 1, block = 1;
     while(flag){
+        printf("> ");
         block = 1;
         if(getline(&command_buf, &size, stdin) != -1){
             command_buf[strcspn(command_buf, "\n")] = '\0';
@@ -106,7 +115,7 @@ int main(int argc, char* argv[]){
         if(nbytes < 0) {
             perror("reading pipe");
             exit(5);
-        } else {
+        } else if(nbytes > 0) {
             manager_res[nbytes] = '\0';
             if(strcmp(manager_res, "Invalid\n") != 0){
                 printf("%s", manager_res);

@@ -13,11 +13,12 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <sys/inotify.h>
+#include <poll.h>
 #define READ 0
 #define WRITE 1
 #define BUFSIZE 1024
 
-int activeWorkers = 0;
+int activeWorkers = 0, worker_limit = 5;
 int test = 0;
 
 struct sync_mem_info {
@@ -32,6 +33,8 @@ struct sync_mem_info {
     pid_t pid; // pid του worker για να χρησιμοποιηθεί στο SIGCHLD
     int wd; // watch descriptor για το inotify
     int error_count; // err count για τον τελευταιο συγχρονισμό  
+    int pipefd;
+    std::string command;
 };
 
 struct DirPair {
@@ -58,14 +61,21 @@ std::string format_time(time_t sync_time) {
     return std::string(formatted);
 }
 
-
 void add_pair_info_to_list(std::string& source, std::string& target){
+    flag = 0;
+    sync_mem_info sync_info;
     for (auto& sync_info : sync_mem_info_store) { // Δεν επιτρέπει το source να εχει πανω από ένα target
         if (sync_info.source == source) {
-            return;
+            flag = 1;
+            int wd = inotify_add_watch(inotify_fd, source.c_str(), IN_MODIFY | IN_CREATE | IN_DELETE);
+            if (wd < 0) {
+                perror("inotify watch");
+                exit(1);
+            }
+            sync_info.wd = wd;
         }
     }
-    sync_mem_info sync_info;
+    if(flag) return;
     sync_info.source = source;
     sync_info.target = target;
     sync_info.last_sync = 0; 
@@ -74,17 +84,72 @@ void add_pair_info_to_list(std::string& source, std::string& target){
     sync_info.in_queue = 1; // όταν προστίθεται στη λιστα ένας νεός source μπαίνει και στην ουρά
     sync_info.pid = -1; // Αν δεν γινεται συγχρονισμός από worker δινεται η τιμή -1
     sync_info.sync = 0;
-    sync_info.wd = -1; // δεν παρακολουθείται απο Inotfiy
     sync_info.error_count = 0;
+    sync_info.pipefd = -1;
+    int wd = inotify_add_watch(inotify_fd, source.c_str(), IN_MODIFY | IN_CREATE | IN_DELETE);
+    if (wd < 0) {
+        perror("inotify watch");
+        exit(1);
+    }
+    sync_info.wd = wd; // αποθηκευτεται ώστε αργότερα να ξέρουμε ποια sources αρακολουθούνται
     sync_mem_info_store.push_back(sync_info);
+}
+
+void give_job_to_worker(){
+    char source[128], target[128];
+    if(activeWorkers < worker_limit && !DirPairQueue.empty()) {
+            // pop ζευγους από την ουρά
+            std::string pair = DirPairQueue.front().pair;
+            std::string filename = DirPairQueue.front().filename;
+            std::string command = DirPairQueue.front().command;
+            
+            DirPairQueue.pop();
+            sscanf(pair.c_str(), "%s %s", source, target);
+
+            std::string source_string(source);
+            std::string target_string(target);
+            sync_mem_info* pair_info = nullptr;
+
+            for (auto& sync_info : sync_mem_info_store) {
+                if (sync_info.source == source_string && sync_info.target == target_string) {
+                    pair_info = &sync_info;
+                    break;
+                }
+            }
+            pair_info->command = command;
+
+            pair_info->in_queue = 0; // δεν ειναι πλέον στην ουρα
+
+            char exec_report_buf[1024];
+            int p[2];
+            if (pipe(p)==-1) { perror("pipe call"); exit(1);}
+            pid_t pid = fork();
+
+            if(pid == 0){
+                close(p[READ]); // κλείσιμο του read
+                dup2(p[WRITE], 1); // ανακατεύθυνση του stout στο pipe
+                close(p[WRITE]);
+                const char *args[] = {"worker", source, target, filename.c_str(), command.c_str(), NULL};
+                execvp("./worker", (char* const*)args);
+                perror("execvp failed");
+                exit(1);
+            } else{
+                activeWorkers++;
+                pair_info->pid = pid; // χρησιμοποιείται αργότερα για να ενημερωθεί sync_time
+                pair_info->active = 1;
+                close(p[WRITE]);
+                pair_info->pipefd = p[READ];
+            }
+        }
 }
 
 void sigchld_handler(int signal){
     pid_t pid;
     int status;
-    pid = waitpid(-1, &status, 0); // WNOHANG για non blocking
-
-    if(pid > 0){
+    
+    while ((pid = waitpid(-1, &status, WNOHANG))) {
+        if (pid <= 0) break;
+        
         if(WIFEXITED(status)) {
             activeWorkers--;
 
@@ -115,15 +180,64 @@ void sigchld_handler(int signal){
                         free(sync_info.syncmsg);
                         sync_info.syncmsg = NULL;
                         sync_info.sync = 0;
+                    }  
+                    char exec_report_buf[BUFSIZE];
+                    ssize_t n;
+                    while((n = read(sync_info.pipefd, exec_report_buf, sizeof(exec_report_buf)-1)) > 0) {
+                        exec_report_buf[n] = '\0';
                     }
-                    
+                    close(sync_info.pipefd);
+
+                    char* start;
+                    char* end;
+                    ssize_t length;
+                    // status μηνύματος
+                    start = strstr(exec_report_buf, "STATUS: ") + strlen("STATUS: ");
+                    end = strchr(start, '\n');
+                    length = end - start;
+                    char status[64];
+                    strncpy(status, start, length);
+                    status[length] = '\0'; 
+                    //details
+                    start = strstr(exec_report_buf, "DETAILS: ") + strlen("DETAILS: ");
+                    end = strchr(start, '\n');
+                    length = end - start;
+                    char details[64];
+                    strncpy(details, start, length);
+                    details[length] = '\0'; 
+                    // μετρηση errors
+                    int error_count = 0;
+                    char* errors_start = strstr(exec_report_buf, "ERRORS:\n");
+                    char* report_end = strstr(exec_report_buf, "EXEC_REPORT_END\n");
+                    errors_start += strlen("ERRORS:\n");
+
+                    for (char* c = errors_start; c < report_end; ++c) {
+                        if (*c == '\n') {
+                            error_count++;
+                        }
+                    }
+                    sync_info.error_count = error_count;
+                    char log[BUFSIZE];
+                    time_t cur_time;
+                    time(&cur_time);
+                    snprintf(log, BUFSIZE, "%s [%s] [%s] [%d] [%s] [%s] [%s]\n", format_time(cur_time).c_str(), sync_info.source.c_str(), sync_info.target.c_str(), sync_info.pid, sync_info.command.c_str(), status, details);
+                    FILE* manager_file = fopen(manager_log, "a");
+                    if (manager_file == NULL) {
+                        perror("Unable to open file");
+                    }
+                    fprintf(manager_file, "%s", log);
+                    fflush(manager_file);
+                    fclose(manager_file);
                     break;
                 }
             }
+
+            give_job_to_worker();
         }
         else printf("Child %d ended unexpectedly\n", pid);
     }
 }
+
 
 // προσθήκη στην ουρά και στη λίστα
 void push_and_save_info(char* dir_pair, std::string filename, std::string command){
@@ -142,6 +256,7 @@ void push_and_save_info(char* dir_pair, std::string filename, std::string comman
         dp.command = command;
     }
     DirPairQueue.push(dp);
+    give_job_to_worker();
 }
 
 void read_config_file(char *config){
@@ -279,12 +394,10 @@ char *manager_command_response(char* buf){
     return response;
 }
 
-
 int main(int argc, char *argv[]) {
     // args handler
     manager_log = NULL;
     char *config_file = NULL;
-    int worker_limit = 5; 
     
     for(int i = 1; i < argc; i++){
         if(i + 1 < argc){
@@ -294,16 +407,19 @@ int main(int argc, char *argv[]) {
         }
     }
     // αρχικοποίηση inotify
-    inotify_fd = inotify_init1(IN_NONBLOCK);
+    inotify_fd = inotify_init();
     if(inotify_fd < 0){
         perror("inotify");
         exit(1);
     }
 
     // named pipes
+
     const char* in = "fss_in";
     const char* out = "fss_out";
 
+    unlink(in);
+    unlink(out);
 
     if(mkfifo(in, 0666) == -1 && errno != EEXIST){
         perror("fss_in");
@@ -315,181 +431,122 @@ int main(int argc, char *argv[]) {
         exit(6);
     }
 
-    int in_fd = open("fss_in", O_RDONLY);   // Blocking mode
-    out_fd = open("fss_out", O_WRONLY); // Blocking mode
-
-    fcntl(in_fd, F_SETFL, O_NONBLOCK); // μετατροπή του in σε non blocking ότα ο fss_console ξεκινήσει το αντίστοιχο Pipe
-
+    // Non-blocking mode
+    int in_fd = open("fss_in", O_RDWR | O_NONBLOCK);
+    if (in_fd == -1) {
+        perror("Opening fss_in");
+        exit(1);
+    }
+    out_fd = open("fss_out", O_RDWR | O_NONBLOCK);
+    if (out_fd == -1) {
+        perror("Opening fss_out");
+        exit(1);
+    }
     read_config_file(config_file);
 
     static struct sigaction act;
-    act.sa_handler=sigchld_handler;
-    sigfillset(&(act.sa_mask));
+    act.sa_handler = sigchld_handler;
+    sigemptyset(&act.sa_mask);
+    act.sa_flags = SA_RESTART | SA_NOCLDSTOP;
     sigaction(SIGCHLD, &act, NULL);
+
+    // αρχικοποίηση poll
+    struct pollfd fds[2];
+    fds[0].fd = in_fd;
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    fds[1].fd = inotify_fd;
+    fds[1].events = POLLIN;
+    fds[1].revents = 0;
+
 
     char source[128], target[128];
     char *res = NULL;
     ssize_t nbytes;
+    
     while (!done) {
-        char pipebuf[BUFSIZE] = {0};
-        nbytes = read(in_fd, pipebuf, BUFSIZE);
-        if (nbytes < 0) {
-            if (errno != EAGAIN) {
-                perror("reading pipe");
-            }
-        } else if(nbytes > 0){
-            res = manager_command_response(pipebuf);
-            pipebuf[nbytes] = '\0'; 
-            if(flag){ // αν shutdown, η απαντηση στελνεται αργοτερα για να έχουν τελειώσει όλοι οι workers
-                if(res != NULL && strcmp(res, "x") != 0){ //ελεγχος του "x" λογω sync
+
+        int ret = poll(fds, 2, -1);
+        
+        if (fds[0].revents & POLLIN) {
+            char pipebuf[BUFSIZE] = {0};
+            nbytes = read(in_fd, pipebuf, BUFSIZE);
+            if (nbytes > 0) {
+                pipebuf[nbytes] = '\0';
+                res = manager_command_response(pipebuf);
+                if(flag){ // αν shutdown, η απαντηση στελνεται αργοτερα για να έχουν τελειώσει όλοι οι workers
+                    if(res != NULL && strcmp(res, "x") != 0){ //ελεγχος του "x" λογω sync
                         nbytes = write(out_fd, res, strlen(res)); // απαντηση στο fss_console
                         if (nbytes < 0) {
                             perror("writing pipe");
                         }
-                } else if(res == NULL) { // περίπτωση προσπάθειας ανάθεσης νέου target σε source
+                    } else if(res == NULL) { // περίπτωση προσπάθειας ανάθεσης νέου target σε source
                         nbytes = write(out_fd, "Invalid\n", strlen("Invalid\n"));
                         if (nbytes < 0) {
-                            perror("writing pipe");
+                            perror("writing pipe2");
                         }
+                    }
                 }
                 free(res);
             }
         }
+        
+        if (fds[1].revents & POLLIN) {
+            char event_buffer[BUFSIZE];
+            nbytes = read(inotify_fd, event_buffer, BUFSIZE);
+            if (nbytes > 0) {
+                for(int i = 0; i < nbytes;){
+                    struct inotify_event* event = (struct inotify_event*) &event_buffer[i];
+                    for (auto& sync_info : sync_mem_info_store) { 
+                        if (sync_info.wd == event->wd) {
+                            std::string filename, command;
+                            std::string pair_str = sync_info.source + " " + sync_info.target;
+                            if(event->mask & IN_MODIFY) command = "MODIFIED";
+                            else if(event->mask & IN_CREATE) command = "ADDED";
+                            else if(event->mask & IN_DELETE) command = "DELETED";
+                            filename = std::string(event->name);
+                            push_and_save_info((char*)pair_str.c_str(), filename, command);
+                        }
+                    }
+                    // αυξηση ανα το μέγεθος του αρχείου + το μέγεθος του struct
+                    i += event->len + sizeof(struct inotify_event);
+                }
+            }
+        }
+        
+
         if(!flag && DirPairQueue.empty() && activeWorkers == 0){
             done = 1; // αν εκτελείται shutdown και είναι κενή η ουρά με 0 workers
         }
-        if(activeWorkers < worker_limit && !DirPairQueue.empty()) {
-            // pop ζευγους από την ουρά
-            std::string pair = DirPairQueue.front().pair;
-            std::string filename = DirPairQueue.front().filename;
-            std::string command = DirPairQueue.front().command;
-            DirPairQueue.pop();
-            sscanf(pair.c_str(), "%s %s", source, target);
 
-            std::string source_string(source);
-            std::string target_string(target);
-            sync_mem_info* pair_info = nullptr;
-
-            for (auto& sync_info : sync_mem_info_store) {
-                if (sync_info.source == source_string && sync_info.target == target_string) {
-                    pair_info = &sync_info;
-                    break;
-                }
+        if (ret == -1) {
+            if (errno == EINTR) { // διακόπτει το poll αν έχει σημα sigchld
+                continue;
+            } else {
+                perror("poll");
+                break;
             }
-
-            pair_info->in_queue = 0; // δεν ειναι πλέον στην ουρα
-
-            char exec_report_buf[1024];
-            int p[2];
-            if (pipe(p)==-1) { perror("pipe call"); exit(1);}
-            pid_t pid = fork();
-
-            if(pid == 0){
-                close(p[READ]); // κλείσιμο του read
-                dup2(p[WRITE], 1); // ανακατεύθυνση του stout στο pipe
-                close(p[WRITE]);
-                const char *args[] = {"worker", source, target, filename.c_str(), command.c_str(), NULL};
-                execvp("./worker", (char* const*)args);
-                perror("execvp failed");
-                exit(1);
-            } else{
-                activeWorkers++;
-                pair_info->pid = pid; // χρησιμοποιείται αργότερα για να ενημερωθεί sync_time
-                pair_info->active = 1;
-                close(p[WRITE]);
-                ssize_t n;
-                while((n = read(p[READ], exec_report_buf, sizeof(exec_report_buf)-1)) > 0) {
-                    exec_report_buf[n] = '\0';
-                }
-                close(p[READ]);
-
-                char* start;
-                char* end;
-                ssize_t length;
-                // status μηνύματος
-                start = strstr(exec_report_buf, "STATUS: ") + strlen("STATUS: ");
-                end = strchr(start, '\n');
-                length = end - start;
-                char status[64];
-                strncpy(status, start, length);
-                status[length] = '\0'; 
-                //details
-                start = strstr(exec_report_buf, "DETAILS: ") + strlen("DETAILS: ");
-                end = strchr(start, '\n');
-                length = end - start;
-                char details[64];
-                strncpy(details, start, length);
-                details[length] = '\0'; 
-                // μετρηση errors
-                int error_count = 0;
-                char* errors_start = strstr(exec_report_buf, "ERRORS:\n");
-                char* report_end = strstr(exec_report_buf, "EXEC_REPORT_END\n");
-                errors_start += strlen("ERRORS:\n");
-
-                for (char* c = errors_start; c < report_end; ++c) {
-                    if (*c == '\n') {
-                        error_count++;
-                    }
-                }
-                pair_info->error_count = error_count;
-                if (flag && pair_info->wd == -1) {
-                    int wd = inotify_add_watch(inotify_fd, source, IN_MODIFY | IN_CREATE | IN_DELETE);
-                    if (wd < 0) {
-                        perror("inotify watch");
-                        exit(1);
-                    }
-                    pair_info->wd = wd; // αποθηκευτεται ώστε αργότερα να ξέρουμε ποια sources αρακολουθούνται
-                }
-                char log[BUFSIZE];
-                time_t cur_time;
-                time(&cur_time);
-                snprintf(log, BUFSIZE, "%s [%s] [%s] [%d] [%s] [%s] [%s]\n", format_time(cur_time).c_str(), source, target, pid, command.c_str(), status, details);
-                FILE* manager_file = fopen(manager_log, "a");
-                if (manager_file == NULL) {
-                    perror("Unable to open file");
-                }
-                fprintf(manager_file, "%s", log);
-                fflush(manager_file);
-                fclose(manager_file);
-            }
-
-        }
-        // Αναγνώριση αλλαγών στα sources
-        char event_buffer[BUFSIZE];
-        nbytes = read(inotify_fd, event_buffer, BUFSIZE);
-        if (nbytes < 0) {
-            if (errno != EAGAIN) {
-                perror("inotify read");
-            }
-        }
-        for(int i = 0; i < nbytes;){
-            struct inotify_event* event = (struct inotify_event*) &event_buffer[i];
-            for (auto& sync_info : sync_mem_info_store) { 
-                if (sync_info.wd == event->wd) {
-                    std::string filename, command;
-                    std::string pair_str = sync_info.source + " " + sync_info.target;
-                    if(event->mask & IN_MODIFY) command = "MODIFIED";
-                    else if(event->mask & IN_CREATE) command = "ADDED";
-                    else if(event->mask & IN_DELETE) command = "DELETED";
-                    filename = std::string(event->name);
-                    push_and_save_info((char*)pair_str.c_str(), filename, command);
-                }
-            }
-            // αυξηση ανα το μέγεθος του αρχείου + το μέγεθος του struct
-            i += event->len + sizeof(struct inotify_event);
         }
     }
+    
     if(!flag){ // Ολοκλήρωση του μηνύματος του για shutdown
+        char shutdown_msg_manager[BUFSIZE];
         time_t cur_time;
         time(&cur_time);
         strcat(res, format_time(cur_time).c_str());
         strcat(res, " Manager shutdown complete.\n");
-        if((nbytes = write(out_fd, res, strlen(res))) == -1){
-            perror("pipe writing"); 
+        snprintf(shutdown_msg_manager, BUFSIZE, "%s Manager shutdown complete.\n", format_time(cur_time).c_str());
+        printf("%s", shutdown_msg_manager);
+        char* shutdown_msg = (char*)malloc(BUFSIZE);
+        snprintf(shutdown_msg, BUFSIZE, "%s Shutting down manager...\n%s Waiting for all active workers to finish.\n%s Processing remaining queued tasks.\n%s Manager shutdown complete.\n", 
+        format_time(cur_time).c_str(), format_time(cur_time).c_str(), format_time(cur_time).c_str(), format_time(cur_time).c_str());
+        if((nbytes = write(out_fd, shutdown_msg, strlen(shutdown_msg))) == -1){
+            perror("pipe writing1"); 
             exit(2); 
         }
-        free(res);
+        free(shutdown_msg);
     }
+    
     close(inotify_fd);
     close(in_fd);
     close(out_fd);
